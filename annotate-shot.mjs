@@ -3,19 +3,72 @@
 //   node annotate-shot.mjs --url <URL> --out <out.png> [--notes notes.json] [--ready <selector>] ...
 //   node annotate-shot.mjs --storybook <port> <story-id> --out <out.png> [--notes notes.json]
 // オプション: --width --height --scale(デフォルト 2) --full --ready <selector> --wait-ms <ms>
-//   --hide-css <css> --pre-click <selector>(複数可) --scroll-to <文字|__bottom__> --keep-focus
+//   --hide-css <css> --pre-click <selector>(複数可) --scroll-to <文字|__bottom__> --keep-focus --no-hide-defaults
 // notes.json は [{ "steps": [...] }, { "hover": "セレクタ" }, { "n": 1, "css": "..." }, ...] の配列（枠の指定は README）。
-// 環境変数 PR_SHOTS_CHROMIUM に Chromium の実行ファイルのパスを指定すると、Playwright 標準のブラウザの代わりにそれを起動する。
+// Chromium は自動で探す（launch の説明）。環境変数 PR_SHOTS_CHROMIUM に実行ファイルのパスを指定すると、それを先に試す。
+// Next の開発用のバッジとagentation の注釈のツールバーは既定で隠す（lib.mjs の DEFAULT_HIDE_SELECTORS）。隠さないときは hideDefaults: false。
 import { chromium } from 'playwright';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { chromiumCandidates, launchHelp, DEFAULT_HIDE_CSS, DEFAULT_HIDE_SELECTORS, DEFAULT_STEP_TIMEOUT, hideInPage } from './lib.mjs';
 
+// Chromium を探して起動する。順番は lib.mjs の chromiumCandidates（環境変数 → Playwright の既定 → キャッシュの別の版 → Chrome for Testing・Chromium）。
+// どれも起動できないときは、試した物とエラー、直し方を書いたエラーを投げる
 export async function launch() {
-  const executablePath = process.env.PR_SHOTS_CHROMIUM || undefined;
-  return chromium.launch({ args: ['--lang=ja-JP'], executablePath });
+  const tried = [];
+  for (const c of chromiumCandidates()) {
+    try {
+      const browser = await chromium.launch({ args: ['--lang=ja-JP'], executablePath: c.path, timeout: 30000 });
+      if (tried.length) console.log(`Chromium: ${c.from}を使います${c.path ? `（${c.path}）` : ''}`);
+      return browser;
+    } catch (e) {
+      tried.push({ ...c, error: String(e.message ?? e).split('\n').find(l => l.trim()) ?? String(e) });
+      if (c.from.startsWith('環境変数')) console.error(`PR_SHOTS_CHROMIUM の ${c.path} を起動できませんでした。ほかの場所を探します`);
+    }
+  }
+  throw new Error(launchHelp(tried));
 }
 
-// opts: { url, out, notes, width, height, scale, full, ready, waitMs, hideCss, preClick[], scrollTo, keepFocus, browser }
+// 手順の対象の要素を返す（waitFor・scroll もここで探す）。無ければ null
+function stepLocator(page, s) {
+  if (s.click !== undefined) return page.getByText(s.click, { exact: s.exact ?? true }).nth(s.nth ?? 0);
+  if (s.css !== undefined) return page.locator(s.css).nth(s.nth ?? 0);
+  if (s.role !== undefined) return page.getByRole(s.role, { name: s.name, exact: s.exact ?? true }).nth(s.nth ?? 0);
+  if (s.waitFor !== undefined) return page.getByText(s.waitFor, { exact: s.exact ?? false }).nth(s.nth ?? 0);
+  if (s.scroll !== undefined && s.scroll !== '__bottom__') return page.getByText(s.scroll, { exact: false }).first();
+  if (s.fill !== undefined) return page.getByPlaceholder(s.fill[0]).first();
+  return null;
+}
+
+// 手順を 1 つ実行する。対象の要素が timeout（既定 10 秒）のあいだに見えなければ失敗にする。
+// optional: true の手順は、見つからない・押せないときに飛ばして次へ進む（ツアーの「ツアーを終了」のように、出ないことがある物）
+export async function runStep(page, s) {
+  const timeout = s.timeout ?? DEFAULT_STEP_TIMEOUT;
+  try {
+    const loc = stepLocator(page, s);
+    if (loc) await loc.waitFor({ state: 'visible', timeout });
+    if (s.click !== undefined || s.css !== undefined || s.role !== undefined) await loc.click({ timeout });
+    if (s.scroll === '__bottom__') await scrollBottom(page);
+    else if (s.scroll !== undefined) await loc.scrollIntoViewIfNeeded({ timeout });
+    if (s.fill !== undefined) await loc.fill(s.fill[1], { timeout });
+    if (s.eval !== undefined) { const r = await page.evaluate(s.eval); if (r !== undefined) console.log('eval', JSON.stringify(r)); }
+  } catch (e) {
+    const first = String(e.message ?? e).split('\n')[0];
+    if (s.optional) { console.log(`手順を飛ばしました（optional）: ${JSON.stringify(s)} — ${first}`); return false; }
+    throw new Error(`手順が失敗しました: ${JSON.stringify(s)}（${timeout}ms 待ちました）— ${first}。出ないことがある物なら "optional": true を、表示が遅い物なら "timeout" を大きくしてください`);
+  }
+  await page.waitForTimeout(s.wait ?? 600);
+  return true;
+}
+
+// 既定で隠す物（Next の開発用のバッジ、agentation の注釈のツールバー）を隠す。shadow DOM の中の物も JS で隠す
+async function hideDefaults(page) {
+  await page.addStyleTag({ content: DEFAULT_HIDE_CSS }).catch(() => {});
+  const r = await page.evaluate(hideInPage, DEFAULT_HIDE_SELECTORS).catch(() => null);
+  if (r?.nextError) console.log('注意: Next の開発用の表示にエラーが出ています（撮影では隠しました）。画面のエラーでないか確かめてください');
+}
+
+// opts: { url, out, notes, width, height, scale, full, ready, waitMs, hideCss, hideDefaults, preClick[], scrollTo, keepFocus, browser }
 export async function shoot(opts) {
   const raw = opts.notes ?? [];
   const steps = raw.find(r => r.steps)?.steps ?? [];
@@ -32,6 +85,7 @@ export async function shoot(opts) {
     }
     if (lastErr) throw lastErr;
     if (opts.ready) await page.locator(opts.ready).first().waitFor({ timeout: 120000 });
+    if (opts.hideDefaults !== false) await hideDefaults(page);
     if (opts.hideCss) await page.addStyleTag({ content: opts.hideCss });
     await page.waitForTimeout(opts.waitMs ?? 1200);
     // 撮影前にクリックする要素（サイドバーの折りたたみなど）。オーバーレイが重なっていてもクリックできるよう、要素の click() を直接呼ぶ
@@ -39,16 +93,7 @@ export async function shoot(opts) {
       const el = page.locator(sel);
       if (await el.count()) { await el.first().evaluate(e => e.click()); await page.waitForTimeout(500); }
     }
-    for (const s of steps) {
-      if (s.click) await page.getByText(s.click, { exact: s.exact ?? true }).nth(s.nth ?? 0).click();
-      if (s.css) await page.locator(s.css).nth(s.nth ?? 0).click();
-      if (s.role) await page.getByRole(s.role, { name: s.name, exact: s.exact ?? true }).nth(s.nth ?? 0).click();
-      if (s.scroll === '__bottom__') await scrollBottom(page);
-      else if (s.scroll) await page.getByText(s.scroll, { exact: false }).first().scrollIntoViewIfNeeded();
-      if (s.fill) await page.getByPlaceholder(s.fill[0]).first().fill(s.fill[1]);
-      if (s.eval) { const r = await page.evaluate(s.eval); if (r !== undefined) console.log('eval', JSON.stringify(r)); }
-      await page.waitForTimeout(s.wait ?? 600);
-    }
+    for (const s of steps) await runStep(page, s);
     if (opts.scrollTo === '__bottom__') { await scrollBottom(page); await page.waitForTimeout(500); }
     else if (opts.scrollTo) {
       await page.getByText(opts.scrollTo, { exact: false }).first().evaluate(el => { const m = el.closest('main'); if (m) m.scrollTop += el.getBoundingClientRect().top - 120; });
@@ -73,21 +118,29 @@ export async function shoot(opts) {
     // hover で表示されるもの（ツールチップなど）も枠で囲めるよう、枠の位置を計算する前に hover する
     if (hover) { await page.locator(hover).first().hover(); await page.waitForTimeout(800); }
     if (!opts.keepFocus) await page.evaluate(() => document.activeElement?.blur());
-    const boxes = [];
-    for (const n of notes) {
-      const rect = await rectOf(page, n);
-      if (!rect) { console.log('NOT FOUND', JSON.stringify(n)); continue; }
-      boxes.push({ n: n.n, ...rect, pad: n.pad ?? 4 });
-    }
-    if (boxes.length) await drawBoxes(page, boxes);
+    if (opts.hideDefaults !== false) await page.evaluate(hideInPage, DEFAULT_HIDE_SELECTORS).catch(() => {});
+    const boxes = await drawNotes(page, notes);
     await page.waitForTimeout(250);
     await page.screenshot({ path: opts.out });
     console.log(opts.out, 'boxes', boxes.map(b => b.n).join(','));
-    return { boxes: boxes.length, missing: notes.length - boxes.length };
+    const found = [...new Set(boxes.map(b => b.n))];
+    return { boxes: boxes.length, found, missing: [...new Set(notes.map(n => n.n))].filter(n => !found.includes(n)) };
   } finally {
     await page.close();
     if (ownBrowser) await browser.close();
   }
+}
+
+// notes の枠を、いま開いているページに描く。録画の台本からも呼べる（動画で変わった所を示すとき）。描いた枠を返す
+export async function drawNotes(page, notes) {
+  const boxes = [];
+  for (const n of notes) {
+    const rect = await rectOf(page, n);
+    if (!rect) { console.log('NOT FOUND', JSON.stringify(n)); continue; }
+    boxes.push({ n: n.n, ...rect, pad: n.pad ?? 4 });
+  }
+  if (boxes.length) await drawBoxes(page, boxes);
+  return boxes;
 }
 
 async function scrollBottom(page) {
@@ -182,6 +235,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     else if (k === '--scroll-to') o.scrollTo = a[++i];
     else if (k === '--full') o.full = true;
     else if (k === '--keep-focus') o.keepFocus = true;
+    else if (k === '--no-hide-defaults') o.hideDefaults = false;
     else { console.error('不明な引数', k); process.exit(2); }
   }
   if (!o.url || !o.out) { console.error('--url（または --storybook <port> <id>）と --out を指定してください'); process.exit(2); }

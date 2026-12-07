@@ -6,24 +6,88 @@
     "full": true,
     "ready": "main h1",
     "hideCss": ".debug-badge { display: none !important; }",
-    "preClick": ["button[aria-label=\"Collapse sidebar\"]"]
+    "preClick": [
+      "button[aria-label=\"Collapse sidebar\"]"
+    ]
   },
   "shots": [
     {
       "name": "detail",
       "path": "/items/1",
-      "steps": [{ "scroll": "Comments" }],
-      "beforeNotes": [{ "n": 1, "text": "Memo", "exact": true }],
+      "steps": [
+        {
+          "role": "button",
+          "name": "Skip tour",
+          "optional": true,
+          "timeout": 5000
+        },
+        {
+          "scroll": "Comments"
+        }
+      ],
       "notes": [
-        { "n": 1, "css": "label:has-text(\"Comments\")", "up": 2 },
-        { "n": 2, "text": "Due date", "exact": true, "up": 1 },
-        { "n": 3, "column": "Owner" },
-        { "n": 4, "row": "佐藤 健" },
-        { "n": 5, "css": ".badge", "all": true },
-        { "n": 6, "text": "Created", "to": { "text": "Memo" } },
-        { "n": 7, "box": [20, 20, 200, 48] }
-      ]
+        {
+          "n": 1,
+          "css": "label:has-text(\"Comments\")",
+          "up": 2,
+          "say": "コメント欄の見出しを本文の上に移した",
+          "before": {
+            "text": "Memo",
+            "exact": true
+          }
+        },
+        {
+          "n": 2,
+          "text": "Due date",
+          "exact": true,
+          "up": 1,
+          "say": "期限を追加した",
+          "before": false
+        },
+        {
+          "n": 3,
+          "column": "Owner"
+        },
+        {
+          "n": 4,
+          "row": "佐藤 健"
+        },
+        {
+          "n": 5,
+          "css": ".badge",
+          "all": true
+        },
+        {
+          "n": 6,
+          "text": "Created",
+          "to": {
+            "text": "Memo"
+          }
+        },
+        {
+          "n": 7,
+          "box": [
+            20,
+            20,
+            200,
+            48
+          ]
+        }
+      ],
+      "title": "詳細（1280）"
     },
-    { "name": "list-page", "path": "/items", "width": 820, "height": 900, "notes": [{ "n": 1, "text": "渡辺 美咲" }] }
+    {
+      "name": "list-page",
+      "path": "/items",
+      "width": 820,
+      "height": 900,
+      "notes": [
+        {
+          "n": 1,
+          "text": "渡辺 美咲",
+          "say": "担当者の列を左に寄せた"
+        }
+      ]
+    }
   ]
 }
