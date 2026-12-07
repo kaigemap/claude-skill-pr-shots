@@ -1,9 +1,11 @@
 // PR の本文・コメントの、変更前・変更後の画像の並べ方を検査する。
 // 検査するのは、変更前・変更後の画像を並べた本文と、動画のある本文だけです。画像の無い本文や、変更前・変更後と関係の無い画像だけの本文は通します。
 //
-// 使い方: node lint-body.mjs <body.md | -> [--base <画像の相対パスの基準のフォルダ>] [--attach '<パス>#<alt>' ...]
-//   問題が無ければ終了コード 0、あれば 1 で、行番号つきで書き出します。`-` は標準入力から読みます。
+// 使い方: node lint-body.mjs <body.md | -> [--base <画像の相対パスの基準のフォルダ>] [--attach '<パス>#<alt>' ...] [--verify]
+//   問題が無ければ終了コード 0、あれば 1 で、行番号つきで書き出します。`-` は標準入力から読みます。警告は終了コードに含めません。
 //   CI で PR の本文を検査する例: gh pr view <番号> --json body --jq .body | node lint-body.mjs -
+//   --verify: 画像の URL を curl で取得し、200 と image/・video/ の content-type が返らない物を失敗にします（ネットワークを使うので既定では流しません。
+//             github.com の URL には `gh auth token` のトークンを付けます）。本文を送った直後に、送った本文で流します。
 //
 // 検査すること:
 //   1. 変更前・変更後の画像を並べた表に「注釈つき」の列がある
@@ -14,7 +16,11 @@
 //   6. 変更前・変更後の画像を表の外に置いていない（--attach だけで本文に参照が無いものも含む）
 //   7. 動画のある節に、①② の箇条書きと、枠・注釈の説明がある
 //   8. body.mjs が入れた仮の文（PLACEHOLDER）が残っていない
+//   9. 画像・動画の参照が https の URL である（相対パス・絶対パス・file:・http:・localhost・127.0.0.1 は GitHub で表示されない）。
+//      --attach に同じ文字列で渡したパスは、gh がアップロード先の URL に書き換えるので通す
+//   警告: 1 つの表の中で、同じ画像が複数のセル（変更前・変更後・注釈つきの列）に重なっている
 import { readFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, resolve, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,9 +101,31 @@ function manifestNumbers(srcs, base) {
 
 const circled = n => String.fromCodePoint(0x2460 + n - 1);
 
-export function lintBody(text, { base = process.cwd(), attach = [] } = {}) {
+const LOCAL_HOST = /^[a-z]+:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?:[:/?#]|$)/i;
+
+// 画像の参照が、GitHub で表示できる URL かどうか。表示できなければ理由を返す
+export function unservableReason(src) {
+  if (LOCAL_HOST.test(src)) return '手元のサーバーの URL';
+  if (/^https:\/\//i.test(src)) return null;
+  if (/^file:/i.test(src)) return 'file: のパス';
+  if (/^http:\/\//i.test(src)) return 'https ではない URL';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return 'https ではない URL';
+  if (src.startsWith('/') || src.startsWith('~')) return '絶対パス';
+  return '相対パス';
+}
+
+const attachPath = a => { const h = a.lastIndexOf('#'); return h >= 0 ? a.slice(0, h) : a; };
+
+export function lintBody(text, opts = {}) {
+  return lintBodyAll(text, opts).errors;
+}
+
+// attachUnknown: --attach の値を読み取れなかった（$VAR などで渡した）ときに true。相対パスの検査（9）を飛ばす
+export function lintBodyAll(text, { base = process.cwd(), attach = [], attachUnknown = false } = {}) {
   const errors = [];
+  const warnings = [];
   const add = (i, message) => errors.push({ line: i + 1, message });
+  const attached = new Set(attach.map(attachPath));
   const lines = blank(text).split('\n');
   const hs = headings(lines);
   const inTable = new Set();
@@ -127,15 +155,23 @@ export function lintBody(text, { base = process.cwd(), attach = [] } = {}) {
     if (col.after < 0) add(i, '枠の無い変更後の列がありません（列の見出しは「変更前 | 変更後 | 注釈つき」。新しく足した画面は「変更後 | 注釈つき」）。');
     if (col.annot < 0) add(i, '「注釈つき」の列がありません。変更後と同じ画面に番号つきの赤い枠を描いた画像を、変更後の右の列に置いてください。');
     const srcs = [];
+    const cellsOf = new Map();
     for (const row of rows) {
       const b = media(row, col.before), a = media(row, col.after), n = media(row, col.annot);
       if (!b.length && !a.length && !n.length) continue;
+      for (const [k, list] of [[col.before, b], [col.after, a], [col.annot, n]])
+        for (const x of new Set(list.map(m => m.src))) {
+          if (!cellsOf.has(x)) cellsOf.set(x, []);
+          cellsOf.get(x).push({ r: row.r, name: head[k] });
+        }
       srcs.push(...[...b, ...a, ...n].map(x => x.src));
       if (col.annot >= 0 && a.length && !n.length) add(row.r, '注釈つきの画像がありません。');
       if (col.after >= 0 && n.length && !a.length) add(row.r, '枠の無い変更後の画像がありません。注釈つきとは別に、枠なしの変更後も置いてください。');
       if (b.length && !b.some(x => FRAMED.test(x.alt) || FRAMED.test(x.src)))
         add(row.r, '変更前の画像に枠がありません。変わった所に、注釈つきと同じ番号の赤い枠を描いた変更前を置き、alt に「枠つき」と入れてください（pr-shots の run.mjs は 02-<名前>-before-annotated.png を出します）。');
     }
+    for (const [src, where] of cellsOf) if (where.length > 1)
+      warnings.push({ line: where[0].r + 1, message: `同じ画像（${src}）が ${where.map(w => `${w.r + 1} 行目の「${w.name}」`).join('、')} に重なっています。変更前・変更後・注釈つきは、それぞれ別の画像を置いてください。` });
     const sec = sectionOf(i, hs, lines.length);
     const key = sec.join('-');
     if (!checkedSections.has(key)) {
@@ -168,6 +204,8 @@ export function lintBody(text, { base = process.cwd(), attach = [] } = {}) {
   lines.forEach((l, i) => {
     for (const m of mediaIn(l)) {
       referenced.add(m.src);
+      const why = attached.has(m.src) || (attachUnknown && !/^[a-z]+:/i.test(m.src)) ? null : unservableReason(m.src);
+      if (why) add(i, `${m.video ? '動画' : '画像'}の参照（${m.src}）が${why}のままで、GitHub では表示されません。--attach に同じ文字列のパスで渡す（gh がアップロード先の URL に書き換えます）か、アップロード済みの https://github.com/user-attachments/assets/… の URL に置き換えてください。`);
       if (m.video) { if (videoNeedsNotes(i)) add(i, VIDEO_MSG); }
       else if (!inTable.has(i) && (BEFORE.test(m.alt) || AFTER.test(m.alt)))
         add(i, `変更前・変更後の画像が表の外にあります（${m.alt}）。「変更前 | 変更後 | 注釈つき」の表に並べてください。`);
@@ -177,30 +215,71 @@ export function lintBody(text, { base = process.cwd(), attach = [] } = {}) {
     if (l.includes(PLACEHOLDER)) add(i, `「${PLACEHOLDER}」が残っています。枠の番号ごとに、何をどう変えたかを入れてください。`);
   });
   for (const a of attach) {
-    const hash = a.lastIndexOf('#');
-    const path = hash >= 0 ? a.slice(0, hash) : a;
-    const alt = hash >= 0 ? a.slice(hash + 1) : '';
+    const path = attachPath(a);
+    const alt = a.slice(path.length + 1);
     if (referenced.has(path)) continue;
     const name = basename(path);
     if (BEFORE.test(alt) || AFTER.test(alt) || BEFORE.test(name) || AFTER.test(name) || ANNOT.test(name))
       errors.push({ line: 0, message: `--attach の ${path} は本文から参照されていないので、本文の末尾に足されます。本文の表に、同じパスの文字列で置いてください。` });
   }
-  return errors.sort((x, y) => x.line - y.line);
+  const byLine = (x, y) => x.line - y.line;
+  return { errors: errors.sort(byLine), warnings: warnings.sort(byLine) };
+}
+
+// 送ったあとの本文の画像・動画を取得し、表示できない物を返す。get(url, headers) は { status, type } を返す
+export function curlGet(url, headers = {}) {
+  const args = ['-sL', '-o', '/dev/null', '-w', '%{http_code} %{content_type}', '--max-time', '30'];
+  for (const [k, v] of Object.entries(headers)) args.push('-H', `${k}: ${v}`);
+  args.push(url);
+  try {
+    const [code, ...type] = execFileSync('curl', args, { encoding: 'utf8' }).trim().split(' ');
+    return { status: Number(code), type: type.join(' ') };
+  } catch (e) {
+    return { status: 0, type: '', error: e.message };
+  }
+}
+
+const isGitHub = url => { try { return /(^|\.)github\.com$|(^|\.)githubusercontent\.com$/i.test(new URL(url).hostname); } catch { return false; } };
+
+export function verifyMedia(text, { get = curlGet, token = null } = {}) {
+  const errors = [];
+  const seen = new Set();
+  blank(text).split('\n').forEach((l, i) => {
+    const urls = mediaIn(l).map(m => ({ src: m.src, video: m.video }));
+    if (/^\s*https:\/\/github\.com\/user-attachments\/assets\/[\w-]+\s*$/.test(l)) urls.push({ src: l.trim(), video: true });
+    for (const { src, video } of urls) {
+      if (seen.has(src) || !/^https:\/\//i.test(src)) continue;
+      seen.add(src);
+      const r = get(src, token && isGitHub(src) ? { Authorization: `Bearer ${token}` } : {});
+      const okType = video ? /^(image|video)\//i : /^image\//i;
+      if (r.status !== 200 || !okType.test(r.type))
+        errors.push({ line: i + 1, message: `${src} を取得すると ${r.status || '接続できない'}${r.type ? `（${r.type}）` : ''} が返り、${video ? '動画' : '画像'}として表示されません。` });
+    }
+  });
+  return errors;
 }
 
 // ---- CLI ----
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const a = process.argv.slice(2);
-  let file, base;
+  let file, base, verify = false;
   const attach = [];
   for (let i = 0; i < a.length; i++) {
     if (a[i] === '--base') base = a[++i];
     else if (a[i] === '--attach') attach.push(a[++i]);
+    else if (a[i] === '--verify') verify = true;
     else file = a[i];
   }
-  if (!file) { console.error('使い方: node lint-body.mjs <body.md | -> [--base dir] [--attach path#alt ...]'); process.exit(2); }
+  if (!file) { console.error('使い方: node lint-body.mjs <body.md | -> [--base dir] [--attach path#alt ...] [--verify]'); process.exit(2); }
   const text = readFileSync(file === '-' ? 0 : file, 'utf8');
-  const errors = lintBody(text, { base: base ?? (file === '-' ? process.cwd() : dirname(resolve(file))), attach });
-  for (const e of errors) console.log(`${e.line ? `${e.line} 行目: ` : ''}${e.message}`);
+  const { errors, warnings } = lintBodyAll(text, { base: base ?? (file === '-' ? process.cwd() : dirname(resolve(file))), attach });
+  if (verify) {
+    let token = null;
+    try { token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8' }).trim() || null; } catch {}
+    errors.push(...verifyMedia(text, { token }));
+  }
+  const at = e => (e.line ? `${e.line} 行目: ` : '');
+  for (const e of errors) console.log(`${at(e)}${e.message}`);
+  for (const w of warnings) console.log(`警告: ${at(w)}${w.message}`);
   process.exit(errors.length ? 1 : 0);
 }

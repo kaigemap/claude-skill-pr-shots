@@ -18,7 +18,7 @@ description: UI を変更した PR に、変更前・変更後・注釈つきの
 - 表のすぐ下に変更点の箇条書きを置き、枠と同じ番号（①②）を付けます。1 つの画像に収まらない項目は、その画像の節に移します
 - 画像の説明は次の 1 文にします:「画像は左から変更前・変更後・注釈つきで、赤い枠の番号は下の箇条書きの番号です。」
 - 動画を貼るときは、動画の中で変わった所を番号付きの赤い枠で囲み、同じ節に同じ番号の箇条書きと枠の説明を置きます。録画の台本からは `annotate-shot.mjs` の `drawNotes(page, notes)` で枠を描けます
-- 本文は送る前に `node ~/.claude/skills/pr-shots/lint-body.mjs <本文.md>` で検査します。上のルールを外した本文と、`body.mjs` が入れた仮の文が残った本文を、行番号つきで知らせます
+- 本文は送る前に `node ~/.claude/skills/pr-shots/lint-body.mjs <本文.md> $(cat attach-args.txt)` で検査します。相対パスの画像は、`--attach` に同じ文字列で渡したものだけを通します。送った直後に、送った本文を `gh api … --jq .body | node ~/.claude/skills/pr-shots/lint-body.mjs - --verify` で検査し、画像が取得できることを確かめます。上のルールを外した本文と、`body.mjs` が入れた仮の文が残った本文を、行番号つきで知らせます
 
 ## gh で画像を貼る
 
@@ -52,6 +52,14 @@ cd ~/Downloads/12-list-filter && gh pr comment 12 --body-file pr-images.md $(cat
 ```
 
 `pr-images.md` の箇条書きは、計画の note の `say` から作ります。`say` の無い番号には仮の文が入るので、書き換えてから送ります。
+
+## 狭い幅のはみ出しを測る
+
+撮る前に、変えた部品の枠を最小幅・240px・既定幅で測ります。要素が枠の外に出る・`overflow: hidden` の祖先に切られる・省略記号なしで文字が切れる・ボタンが潰れると exit 1 です。使い方は `measure-overflow.mjs` の先頭と `~/.claude/docs/pre-pr-self-review.md` の型 2 にあります。
+
+```sh
+node ~/.claude/skills/pr-shots/measure-overflow.mjs --url <画面の URL> --container '<枠のセレクタ>' --widths <最小幅>,240,default
+```
 
 ## 初回のセットアップ
 

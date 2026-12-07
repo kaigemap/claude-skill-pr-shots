@@ -35,13 +35,15 @@ node ~/.claude/skills/pr-shots/run.mjs plan.json --check   # ブラウザを起�
 
 ```
 node ~/.claude/skills/pr-shots/body.mjs ~/Downloads/12-list-filter      # pr-images.md と attach-args.txt を作る
-node ~/.claude/skills/pr-shots/lint-body.mjs ~/Downloads/12-list-filter/pr-images.md
-cd ~/Downloads/12-list-filter && gh pr comment 12 --body-file pr-images.md $(cat attach-args.txt)
+cd ~/Downloads/12-list-filter
+node ~/.claude/skills/pr-shots/lint-body.mjs pr-images.md $(cat attach-args.txt)
+gh pr comment 12 --body-file pr-images.md $(cat attach-args.txt)
+gh api repos/<owner>/<repo>/issues/comments/<id> --jq .body | node ~/.claude/skills/pr-shots/lint-body.mjs - --verify   # 送った直後
 ```
 
 `body.mjs` は、画面ごとに見出し・説明の 1 文・「変更前 | 変更後 | 注釈つき」の表・枠と同じ番号の箇条書きを作ります。箇条書きは note の `say` を使い、無い番号には仮の文を入れます。
 
-`lint-body.mjs` は、変更前・変更後の画像を並べた本文と動画のある本文を検査します。注釈つきの列が無い、枠なしの変更後が無い、変更前に枠が無い、枠と同じ番号の箇条書きが無い・番号が欠けている、`manifest.json` の枠の番号と箇条書きが合わない、変更前・変更後の画像が表の外にある、動画に注釈が無い、仮の文が残っている、のどれかがあれば終了コード 1 で知らせます。`-` で標準入力から読むので、CI では `gh pr view <番号> --json body --jq .body | node lint-body.mjs -` の形で使えます。
+`lint-body.mjs` は、変更前・変更後の画像を並べた本文と動画のある本文を検査します。注釈つきの列が無い、枠なしの変更後が無い、変更前に枠が無い、枠と同じ番号の箇条書きが無い・番号が欠けている、`manifest.json` の枠の番号と箇条書きが合わない、変更前・変更後の画像が表の外にある、動画に注釈が無い、仮の文が残っている、画像・動画の参照が https の URL ではない（相対パス・絶対パス・`file:`・`http:`・`localhost`・`127.0.0.1`）、のどれかがあれば終了コード 1 で知らせます。相対パスは、`--attach` に同じ文字列で渡したものだけを通します（gh がアップロード先の URL に書き換えるため）。1 つの表で同じ画像が複数の列にあるときは、警告だけを出します。`--verify` を付けると、画像・動画の URL を curl で取得し、200 と `image/`（動画は `video/`）の content-type が返らないものを失敗にします。github.com の URL には `gh auth token` のトークンを付けます。ネットワークを使うので既定では流しません。`-` で標準入力から読むので、CI では `gh pr view <番号> --json body --jq .body | node lint-body.mjs -` の形で使えます。
 
 ## 撮影内容の JSON
 
