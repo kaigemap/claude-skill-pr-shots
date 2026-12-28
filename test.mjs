@@ -162,3 +162,22 @@ test('verifyMedia: URL だけの行の動画は video/ を通す', () => {
   const get = () => ({ status: 200, type: 'video/mp4' });
   assert.deepEqual(verifyMedia(`### 操作\n\n${U('v')}\n`, { get }), []);
 });
+
+test('board.mjs: 本文の節から画像の組と箇条書きを読む', async () => {
+  const { parseImagesMd } = await import('./board.mjs');
+  const md = ['### 一覧（1440px）', '', '画像は左から…', '', '| 変更前 | 変更後 | 注釈つき |', '|---|---|---|',
+    '| ![変更前（枠つき）](./02-a-before-annotated.png) | ![変更後](./03-a-after.png) | ![注釈つき](./04-a-annotated.png) |', '',
+    '- ① 列を替えました', '', '### 画像の無い節', '- 無視される'].join('\n');
+  const g = parseImagesMd(md);
+  assert.equal(g.length, 1);
+  assert.equal(g[0].label, '一覧（1440px）');
+  assert.deepEqual(g[0].items.map(i => i.caption), ['変更前（枠つき）', '変更後', '注釈つき']);
+  assert.equal(g[0].items[1].path, './03-a-after.png');
+  assert.deepEqual(g[0].notes, ['① 列を替えました']);
+});
+
+test('board.mjs: PNG の幅と高さを頭から読む', async () => {
+  const { imageSize } = await import('./board.mjs');
+  const b = Buffer.alloc(24); b.write('\x89PNG', 0, 'latin1'); b.writeUInt32BE(1440, 16); b.writeUInt32BE(900, 20);
+  assert.deepEqual(imageSize(b), { w: 1440, h: 900 });
+});
