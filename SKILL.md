@@ -53,6 +53,14 @@ cd ~/Downloads/12-list-filter && gh pr comment 12 --body-file pr-images.md $(cat
 
 `pr-images.md` の箇条書きは、計画の note の `say` から作ります。`say` の無い番号には仮の文が入るので、書き換えてから送ります。
 
+## 確認用のページに載せる
+
+見た目の PR は、画像を PR に貼る前に確認用のページで見せます。`board.mjs` が `pr-images.md` を読み、組ごとの `board.json`（`[{ label, items: [{ src, caption, w, h }], notes }]`）と画像を書き出します。画像は lossless の WebP にし、`magick compare` で元の PNG と画素が 1 つも違わないことを確認します。違うとき・WebP のほうが大きいときは PNG のまま写します。ページは画像を等倍で拡大するので、`w`・`h` は元の画素数です。
+
+```sh
+node ~/.claude/skills/pr-shots/board.mjs ~/Downloads/12-list-filter --out <ページの img/ce2904> --prefix ce2904-
+```
+
 ## 狭い幅のはみ出しを測る
 
 撮る前に、変えた部品の枠を最小幅・240px・既定幅で測ります。要素が枠の外に出る・`overflow: hidden` の祖先に切られる・省略記号なしで文字が切れる・ボタンが潰れると exit 1 です。使い方は `measure-overflow.mjs` の先頭と `~/.claude/docs/pre-pr-self-review.md` の型 2 にあります。
